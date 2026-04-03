@@ -1,0 +1,33 @@
+# Web framework
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+ 
+# Planilhas
+openpyxl==3.1.5
+pandas==2.2.3
+xlrd==2.0.1
+xlwt==1.3.0
+ 
+# HTTP (Ollama)
+httpx==0.27.2
+ 
+# Upload multipart
+python-multipart==0.0.9
+ 
+# MySQL
+mysql-connector-python==9.0.0
+sqlalchemy==2.0.36
+ 
+# PostgreSQL (opcional)
+psycopg2-binary==2.9.9
+ 
+# SQL Server (opcional)
+pyodbc==5.1.0
+ 
+# Firebird (opcional — instalar um dos dois)
+fdb==2.0.2
+# firebird-driver==1.10.0
+ 
+# Detecção de encoding (opcional, melhora CSV)
+chardet==5.2.0
+ 
