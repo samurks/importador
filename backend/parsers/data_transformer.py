@@ -525,13 +525,36 @@ def filtrar_produtos_com_estoque(
 # ─────────────────────────────────────────────────────────────
 #  Aplicar transformações Velo — campo a campo
 # ─────────────────────────────────────────────────────────────
+def _consolidar_colunas_duplicadas(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty or not df.columns.duplicated().any():
+        return df
+
+    out = pd.DataFrame(index=df.index)
+    for col in pd.unique(df.columns):
+        bloco = df.loc[:, df.columns == col]
+        if bloco.shape[1] == 1:
+            out[col] = bloco.iloc[:, 0]
+            continue
+
+        bloco = bloco.copy()
+        for i in range(bloco.shape[1]):
+            serie = bloco.iloc[:, i]
+            vazio = serie.isna() | serie.astype(str).str.strip().str.lower().isin(_VAZIOS)
+            bloco.iloc[:, i] = serie.mask(vazio)
+
+        out[col] = bloco.bfill(axis=1).iloc[:, 0].fillna("")
+
+    return out
+
+
 def aplicar_transformacoes_velo(df: pd.DataFrame, tipo: str) -> pd.DataFrame:
-    df = df.copy()
+    df = _consolidar_colunas_duplicadas(df.copy())
 
     # Strip em tudo
-    for col in df.columns:
-        if df[col].dtype == object:
-            df.loc[:, col] = df[col].apply(limpar_string)
+    for i in range(df.shape[1]):
+        serie = df.iloc[:, i]
+        if serie.dtype == object:
+            df.iloc[:, i] = serie.apply(limpar_string)
 
     if tipo in ("clientes", "fornecedores"):
         _transform_pessoas(df)

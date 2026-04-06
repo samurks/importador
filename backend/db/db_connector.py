@@ -531,14 +531,41 @@ class DBConnector:
 
     def _restaurar_firebird(self, path: str, banco: str) -> str:
         """Usa gbak para restaurar backup Firebird."""
-        destino = f"/tmp/{banco}.fdb"
+        import shutil
+
+        # Define um destino Windows-friendly
+        destino = os.path.join(tempfile.gettempdir(), f"{banco}.fdb")
+        
+        # Tenta localizar o gbak no PATH
+        gbak_path = shutil.which("gbak")
+        if not gbak_path:
+            # Tenta caminhos comuns no Windows
+            caminhos_comuns = [
+                r"C:\Program Files\Firebird\Firebird_5_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_4_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_3_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_2_5\bin\gbak.exe",
+                r"C:\Program Files (x86)\Firebird\Firebird_2_5\bin\gbak.exe",
+            ]
+            for c in caminhos_comuns:
+                if os.path.exists(c):
+                    gbak_path = c
+                    break
+
+        if not gbak_path:
+            raise RuntimeError(
+                "O executável 'gbak' do Firebird não foi encontrado. "
+                "Adicione o diretório do Firebird (ex: C:\\Program Files\\Firebird\\Firebird_3_0) ao PATH."
+            )
+
         r = subprocess.run(
-            ["gbak", "-r", "-user", self.usuario, "-password", self.senha,
+            [gbak_path, "-r", "-user", self.usuario, "-password", self.senha,
              path, destino],
             capture_output=True,
         )
         if r.returncode != 0:
-            raise RuntimeError(f"gbak falhou: {r.stderr.decode()}")
+            raise RuntimeError(f"gbak falhou: {r.stderr.decode('utf-8', errors='ignore')}")
+            
         self.arquivo = destino
         self.banco   = banco
         return banco

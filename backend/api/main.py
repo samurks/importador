@@ -30,6 +30,7 @@ parser=UniversalParser(); exporter=VeloExporter(); ollama=OllamaClient()
 JOBS:dict={}
 MAX_BYTES=5*1024**3; MAX_ARQS=20
 DB_EXT={".fdb",".gdb",".bak",".mdf",".ldf",".dump",".sql",".dmp"}
+_VAZIOS_COALESCE={"","nan","none","null","n/a","na","'","\"","''",'""'}
 
 @app.exception_handler(RequestValidationError)
 async def _val(req,exc):
@@ -255,6 +256,7 @@ async def _bg_importar(job_id,conteudos,tipo,mapeamento,empresa_id,usar_grade,mo
         job["progresso"]=30
         mc={k:v for k,v in mapeamento.items() if v and v!="(ignorar)" and k in df.columns}
         df=df.rename(columns=mc)
+        df=_consolidar_colunas_duplicadas(df,log)
         for campo in("Código da Empresa","EmpresaId"):
             if campo not in df.columns: df[campo]=str(empresa_id)
         job["progresso"]=40
@@ -345,6 +347,33 @@ def _col(df,candidatos):
     for c in candidatos:
         if c.lower() in lo: return lo[c.lower()]
     return None
+
+def _consolidar_colunas_duplicadas(df,log=None):
+    if df.empty or not df.columns.duplicated().any():
+        return df
+
+    duplicadas=[str(c) for c in pd.unique(df.columns[df.columns.duplicated(keep=False)])]
+    out=pd.DataFrame(index=df.index)
+
+    for col in pd.unique(df.columns):
+        bloco=df.loc[:,df.columns==col]
+        if bloco.shape[1]==1:
+            out[col]=bloco.iloc[:,0]
+            continue
+
+        bloco=bloco.copy()
+        for i in range(bloco.shape[1]):
+            s=bloco.iloc[:,i]
+            vazio=s.isna() | s.astype(str).str.strip().str.lower().isin(_VAZIOS_COALESCE)
+            bloco.iloc[:,i]=s.mask(vazio)
+
+        out[col]=bloco.bfill(axis=1).iloc[:,0].fillna("")
+
+    if log:
+        prev=", ".join(duplicadas[:6]); suf="..." if len(duplicadas)>6 else ""
+        log(f"Colunas duplicadas consolidadas: {prev}{suf}")
+
+    return out
 
 def _detectar_tipo(df,colunas):
     lo={c.lower() for c in colunas}

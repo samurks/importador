@@ -25,8 +25,8 @@ psycopg2-binary==2.9.9
 pyodbc==5.1.0
  
 # Firebird (opcional — instalar um dos dois)
-fdb==2.0.2
-# firebird-driver==1.10.0
+# fdb==2.0.2
+firebird-driver==1.10.0
  
 # Detecção de encoding (opcional, melhora CSV)
 chardet==5.2.0
