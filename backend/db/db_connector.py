@@ -46,6 +46,22 @@ _SQL_KEYWORDS_MSSQL = [
 ]
 
 
+# Mapeamento de tipo Velo → nome de tabela MySQL
+_VELO_TABELAS_MYSQL = {
+    "clientes":         "velo_clientes",
+    "fornecedores":     "velo_clientes",
+    "produtos_simples": "velo_produtos",
+    "produtos_grade":   "velo_produtos_grade",
+    "contas_pagar":     "velo_contas_pagar",
+    "contas_receber":   "velo_contas_receber",
+    "contas_recebidas": "velo_contas_recebidas",
+    "a_pagar":          "velo_contas_pagar",
+    "a_receber":        "velo_contas_receber",
+    "recebida":         "velo_contas_recebidas",
+    "paga":             "velo_contas_recebidas",
+}
+
+
 def detect_type(dados: bytes, nome_arquivo: str) -> str:
     ext  = os.path.splitext(nome_arquivo.lower())[1]
     head = dados[:512]
@@ -531,17 +547,126 @@ class DBConnector:
 
     def _restaurar_firebird(self, path: str, banco: str) -> str:
         """Usa gbak para restaurar backup Firebird."""
-        destino = f"/tmp/{banco}.fdb"
+        import shutil
+
+        # Define um destino Windows-friendly
+        destino = os.path.join(tempfile.gettempdir(), f"{banco}.fdb")
+        
+        # Tenta localizar o gbak no PATH
+        gbak_path = shutil.which("gbak")
+        if not gbak_path:
+            # Tenta caminhos comuns no Windows
+            caminhos_comuns = [
+                r"C:\Program Files\Firebird\Firebird_5_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_4_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_3_0\gbak.exe",
+                r"C:\Program Files\Firebird\Firebird_2_5\bin\gbak.exe",
+                r"C:\Program Files (x86)\Firebird\Firebird_2_5\bin\gbak.exe",
+            ]
+            for c in caminhos_comuns:
+                if os.path.exists(c):
+                    gbak_path = c
+                    break
+
+        if not gbak_path:
+            raise RuntimeError(
+                "O executável 'gbak' do Firebird não foi encontrado. "
+                "Adicione o diretório do Firebird (ex: C:\\Program Files\\Firebird\\Firebird_3_0) ao PATH."
+            )
+
         r = subprocess.run(
-            ["gbak", "-r", "-user", self.usuario, "-password", self.senha,
+            [gbak_path, "-r", "-user", self.usuario, "-password", self.senha,
              path, destino],
             capture_output=True,
         )
         if r.returncode != 0:
-            raise RuntimeError(f"gbak falhou: {r.stderr.decode()}")
+            raise RuntimeError(f"gbak falhou: {r.stderr.decode('utf-8', errors='ignore')}")
+            
         self.arquivo = destino
         self.banco   = banco
         return banco
+
+    # ── Inserir dados Velo no MySQL ──────────────────────────
+    def inserir_dados_velo(self, dados: list, tipo: str) -> dict:
+        """
+        Cria tabela MySQL (se não existir) e insere registros formatados no padrão Velo.
+        tipo: clientes, fornecedores, produtos_simples, contas_pagar, contas_receber, etc.
+        Retorna {"inseridos": N, "erros": M, "tabela": nome, "banco": nome_banco}
+        """
+        if not dados:
+            return {"inseridos": 0, "erros": 0, "tabela": "", "banco": self.banco}
+        try:
+            import mysql.connector
+        except ImportError:
+            raise RuntimeError("MySQL requer: pip install mysql-connector-python")
+
+        tabela = _VELO_TABELAS_MYSQL.get(tipo, f"velo_{tipo}")
+        colunas = list(dados[0].keys())
+        banco = self.banco or "velo_importacao"
+
+        conn = mysql.connector.connect(
+            host=self.host, port=self.porta,
+            user=self.usuario, password=self.senha,
+            autocommit=True, charset="utf8mb4",
+        )
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{banco}` "
+                f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            cursor.execute(f"USE `{banco}`")
+
+            # Cria tabela com todas as colunas como TEXT
+            col_defs = ",\n  ".join(f"`{c}` TEXT" for c in colunas)
+            cursor.execute(f"""
+                CREATE TABLE IF NOT EXISTS `{tabela}` (
+                  `_row_id` INT AUTO_INCREMENT PRIMARY KEY,
+                  {col_defs}
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """)
+
+            # Adiciona colunas que possam estar faltando (caso tabela já existia)
+            cursor.execute(f"DESCRIBE `{tabela}`")
+            existentes = {row[0] for row in cursor.fetchall()}
+            for col in colunas:
+                if col not in existentes:
+                    cursor.execute(f"ALTER TABLE `{tabela}` ADD COLUMN `{col}` TEXT")
+
+            # Insere em lotes
+            col_str = ", ".join(f"`{c}`" for c in colunas)
+            placeholders = ", ".join(["%s"] * len(colunas))
+            sql = f"INSERT INTO `{tabela}` ({col_str}) VALUES ({placeholders})"
+
+            inseridos, erros = 0, 0
+            lote = 500
+            for i in range(0, len(dados), lote):
+                chunk = dados[i:i + lote]
+                rows = [
+                    tuple(
+                        None if (r.get(c) is None or str(r.get(c, "")).strip().lower() in ("", "nan", "none"))
+                        else str(r[c])
+                        for c in colunas
+                    )
+                    for r in chunk
+                ]
+                try:
+                    cursor.executemany(sql, rows)
+                    inseridos += len(chunk)
+                except Exception as e:
+                    logger.warning(f"Lote {i // lote + 1} falhou ({tabela}): {e}")
+                    for row_vals in rows:
+                        try:
+                            cursor.execute(sql, row_vals)
+                            inseridos += 1
+                        except Exception:
+                            erros += 1
+
+            logger.info(f"Velo→MySQL '{banco}'.'{tabela}': {inseridos} inseridos, {erros} erros")
+            return {"inseridos": inseridos, "erros": erros, "tabela": tabela, "banco": banco}
+        finally:
+            cursor.close()
+            conn.close()
 
     # ── Exportar para MySQL ──────────────────────────────────
     def exportar_para_mysql(
