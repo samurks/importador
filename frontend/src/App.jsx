@@ -62,6 +62,16 @@ async function apiImportar(arquivos, tipo, mapeamento, empresaId, formatoSaida, 
 async function apiStatus(jobId) { return reqJson(`/importar/${jobId}/status`); }
 async function apiOllama()      { try { return await reqJson("/ollama/status"); } catch { return { online: false }; } }
 
+async function apiEnviarMysql(jobId, cfg) {
+  const f = new FormData();
+  f.append("host",    cfg.host);
+  f.append("porta",   cfg.porta);
+  f.append("usuario", cfg.usuario);
+  f.append("senha",   cfg.senha);
+  f.append("banco",   cfg.banco);
+  return reqJson(`/importar/${jobId}/enviar_mysql`, { method: "POST", body: f });
+}
+
 async function apiDetectarBanco(arquivo) {
   const f = new FormData(); f.append("arquivo", arquivo);
   return reqJson("/banco/detectar", { method:"POST", body:f });
@@ -654,6 +664,9 @@ export default function App() {
   const [infoContas,      setInfoContas]      = useState(null);
   const [gradeMeta,       setGradeMeta]       = useState([]);
   const [arquivosMeta,    setArquivosMeta]    = useState([]);
+  const [mysqlCfg,        setMysqlCfg]        = useState({ host:"localhost", porta:"3306", usuario:"root", senha:"", banco:"velo_importacao" });
+  const [mysqlStatus,     setMysqlStatus]     = useState(null);
+  const [mysqlResult,     setMysqlResult]     = useState(null);
 
   useEffect(() => {
     apiOllama().then(setOllama);
@@ -735,12 +748,23 @@ export default function App() {
   const downloadGrade = (indice = 0) =>
     window.open(`${API}/importar/${jobId}/download?indice=${indice}&tipo_arq=grade`, "_blank");
 
+  const handleEnviarMysql = async () => {
+    setMysqlStatus("loading"); setMysqlResult(null);
+    try {
+      const res = await apiEnviarMysql(jobId, mysqlCfg);
+      setMysqlResult(res); setMysqlStatus("ok");
+    } catch (e) {
+      setMysqlResult({ erro: e.message }); setMysqlStatus("erro");
+    }
+  };
+
   const resetar = () => {
     setEtapa(0); setArquivos([]); setAnalise(null);
     setMapeamento({}); setJobId(null); setJobStatus(null);
     setErro(null); setUploadPct(null); setInfoPivot(null);
     setSomenteEstoque(false); setTodosTiposPessoa(false);
     setInfoContas(null); setGradeMeta([]); setArquivosMeta([]);
+    setMysqlStatus(null); setMysqlResult(null);
   };
 
   const tipoAtual = TIPOS.find(t => t.value === tipo);
@@ -1035,6 +1059,67 @@ export default function App() {
                 </div>
               )}
               <button onClick={resetar} style={{ padding:"14px 24px", background:"#0f172a", border:"1px solid #1e293b", borderRadius:12, color:"#64748b", fontSize:14, cursor:"pointer" }}>Nova importação</button>
+            </div>
+
+            {/* ── Exportar para MySQL ── */}
+            <div style={{ marginTop:32, textAlign:"left" }}>
+              <div style={{ fontSize:12, color:"#64748b", marginBottom:12, letterSpacing:1 }}>EXPORTAR DIRETO PARA MYSQL</div>
+              <div style={{ background:"#0f172a", border:"1px solid #1e293b", borderRadius:12, padding:20 }}>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
+                  {[
+                    ["host",    "Host",     "localhost"],
+                    ["porta",   "Porta",    "3306"],
+                    ["usuario", "Usuário",  "root"],
+                    ["senha",   "Senha",    ""],
+                    ["banco",   "Banco",    "velo_importacao"],
+                  ].map(([k, label, ph]) => (
+                    <div key={k} style={{ gridColumn: k==="banco" ? "1/-1" : "auto" }}>
+                      <div style={{ fontSize:11, color:"#475569", marginBottom:4 }}>{label}</div>
+                      <input
+                        type={k==="senha" ? "password" : "text"}
+                        value={mysqlCfg[k] || ""}
+                        placeholder={ph}
+                        onChange={e => setMysqlCfg(prev => ({...prev, [k]: e.target.value}))}
+                        style={{ width:"100%", padding:"8px 10px", background:"#1e293b", border:"1px solid #334155", borderRadius:8, color:"#e2e8f0", fontSize:13, boxSizing:"border-box" }}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <button
+                  onClick={handleEnviarMysql}
+                  disabled={mysqlStatus === "loading"}
+                  style={{ width:"100%", padding:"11px", background: mysqlStatus==="loading"?"#1e293b":"linear-gradient(135deg,#0ea5e9,#0284c7)", border:"none", borderRadius:10, color: mysqlStatus==="loading"?"#334155":"#fff", fontSize:14, fontWeight:600, cursor: mysqlStatus==="loading"?"not-allowed":"pointer", display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}
+                >
+                  {mysqlStatus === "loading"
+                    ? <><span style={{ animation:"spin 1s linear infinite", display:"inline-block" }}>⟳</span> Exportando...</>
+                    : "🐬 Exportar para MySQL"
+                  }
+                </button>
+                {mysqlStatus === "ok" && mysqlResult && (
+                  <div style={{ marginTop:12, padding:"12px 14px", background:"#14532d20", border:"1px solid #14532d", borderRadius:8, fontSize:13 }}>
+                    <div style={{ color:"#86efac", fontWeight:600, marginBottom:6 }}>✓ Exportado com sucesso — banco: <strong>{mysqlResult.banco}</strong></div>
+                    <div style={{ display:"flex", gap:16, fontSize:12, color:"#94a3b8" }}>
+                      <span>Inseridos: <strong style={{ color:"#22c55e" }}>{fmtNum(mysqlResult.total_inseridos)}</strong></span>
+                      {mysqlResult.total_erros > 0 && <span>Erros: <strong style={{ color:"#fca5a5" }}>{mysqlResult.total_erros}</strong></span>}
+                    </div>
+                    {mysqlResult.detalhes?.length > 0 && (
+                      <div style={{ marginTop:8, display:"flex", flexDirection:"column", gap:4 }}>
+                        {mysqlResult.detalhes.map((d, i) => (
+                          <div key={i} style={{ fontSize:11, color:"#475569", fontFamily:"monospace" }}>
+                            {d.tabela}: {fmtNum(d.inseridos)} registros
+                            {d.erros > 0 && <span style={{ color:"#fca5a5" }}> ({d.erros} erros)</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {mysqlStatus === "erro" && mysqlResult && (
+                  <div style={{ marginTop:12, padding:"10px 14px", background:"#7f1d1d20", border:"1px solid #991b1b", borderRadius:8, fontSize:13, color:"#fca5a5" }}>
+                    ✗ {mysqlResult.erro}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

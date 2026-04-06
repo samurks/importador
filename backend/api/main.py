@@ -222,6 +222,40 @@ def download(job_id:str,indice:int=0,tipo_arq:str="principal"):
     return StreamingResponse(io.BytesIO(bytes_arq),media_type=mimes.get(ext,"application/octet-stream"),
         headers={"Content-Disposition":f'attachment; filename="{nome_arq}"'})
 
+@app.post("/importar/{job_id}/enviar_mysql")
+async def enviar_mysql(
+    job_id:str,
+    host:str=Form("localhost"),porta:int=Form(3306),
+    usuario:str=Form("root"),senha:str=Form(""),
+    banco:str=Form("velo_importacao"),
+):
+    """Exporta os dados processados diretamente para tabelas MySQL no formato Velo."""
+    job=JOBS.get(job_id)
+    if not job: raise HTTPException(404,"Job não encontrado")
+    if job["status"]!="concluido": raise HTTPException(400,"Job não concluído. Aguarde antes de exportar.")
+    arquivos=job.get("arquivos_resultado",[])
+    chunks=job.get("grade_chunks",[])
+    if not arquivos and not chunks: raise HTTPException(400,"Nenhum dado disponível para exportar")
+    resultados=[]; total_inseridos=0; total_erros=0
+    try:
+        conn=DBConnector(tipo="mysql",host=host,porta=porta,usuario=usuario,senha=senha,banco=banco)
+        for arq in arquivos:
+            registros=arq.get("registros"); tipo_velo=arq.get("tipo_velo")
+            if not registros or not tipo_velo: continue
+            res=conn.inserir_dados_velo(registros,tipo_velo)
+            total_inseridos+=res["inseridos"]; total_erros+=res["erros"]
+            resultados.append({"arquivo":arq["nome"],"tabela":res["tabela"],"inseridos":res["inseridos"],"erros":res["erros"]})
+        for chunk in chunks:
+            registros=chunk.get("registros")
+            if not registros: continue
+            res=conn.inserir_dados_velo(registros,"produtos_grade")
+            total_inseridos+=res["inseridos"]; total_erros+=res["erros"]
+            resultados.append({"arquivo":chunk["nome"],"tabela":res["tabela"],"inseridos":res["inseridos"],"erros":res["erros"]})
+        return {"ok":True,"banco":banco,"total_inseridos":total_inseridos,"total_erros":total_erros,"detalhes":resultados}
+    except Exception as e:
+        logger.exception("Erro ao exportar para MySQL")
+        raise HTTPException(500,f"Erro ao exportar para MySQL: {e}")
+
 async def _bg_importar(job_id,conteudos,tipo,mapeamento,empresa_id,usar_grade,modo_codigo,inicio_seq,
     info_pivot,somente_com_estoque,incluir_todos_tipos_pessoa):
     job=JOBS[job_id]; logs=job["logs"]; job["status"]="processando"
@@ -297,9 +331,10 @@ async def _bg_importar(job_id,conteudos,tipo,mapeamento,empresa_id,usar_grade,mo
                 max_l=estimar_linhas_max(df_t,10*1024*1024); chs=dividir_em_chunks(df_t,max_l)
                 for i,ch in enumerate(chs):
                     suf=f"_parte{i+1}" if len(chs)>1 else ""
-                    bd,ext=exporter.exportar(ch.to_dict(orient="records"),tipo_c)
+                    recs=ch.to_dict(orient="records")
+                    bd,ext=exporter.exportar(recs,tipo_c)
                     nm=f"{label}{suf}.{ext}"
-                    arqs_res.append({"nome":nm,"ext":ext,"dados":bd,"label":f"{label.replace('_',' ')}{suf}","linhas":len(ch)})
+                    arqs_res.append({"nome":nm,"ext":ext,"dados":bd,"label":f"{label.replace('_',' ')}{suf}","linhas":len(ch),"tipo_velo":tipo_c,"registros":recs})
                     arqs_meta.append({"nome":nm,"label":arqs_res[-1]["label"],"linhas":len(ch),"indice":len(arqs_res)-1})
                     log(f"{label}{suf}: {len(ch)} → {nm}")
             job["arquivos_resultado"]=arqs_res; job["arquivos_meta"]=arqs_meta
@@ -310,15 +345,16 @@ async def _bg_importar(job_id,conteudos,tipo,mapeamento,empresa_id,usar_grade,mo
         dados_l=df.to_dict(orient="records")
         log(f"Exportando {len(dados_l)} registros...")
         bd,ext=exporter.exportar(dados_l,tipo); nm=f"importacao_{job_id[:8]}.{ext}"
-        arqs_res=[{"nome":nm,"ext":ext,"dados":bd,"label":tipo,"linhas":len(dados_l)}]
+        arqs_res=[{"nome":nm,"ext":ext,"dados":bd,"label":tipo,"linhas":len(dados_l),"tipo_velo":tipo,"registros":dados_l}]
         arqs_meta=[{"nome":nm,"label":tipo,"linhas":len(dados_l),"indice":0}]
         grade_chunks,grade_meta=[],[]
         if not df_grade.empty:
             max_g=estimar_linhas_max(df_grade,5*1024*1024); chs=dividir_em_chunks(df_grade,max_g)
             for i,ch in enumerate(chs):
                 nm_g=f"grade_parte{i+1}_de{len(chs)}.xlsx"
-                bg=exporter.exportar_xlsx(ch.to_dict(orient="records"),"produtos_grade")
-                grade_chunks.append({"nome":nm_g,"dados":bg,"linhas":len(ch)})
+                recs_g=ch.to_dict(orient="records")
+                bg=exporter.exportar_xlsx(recs_g,"produtos_grade")
+                grade_chunks.append({"nome":nm_g,"dados":bg,"linhas":len(ch),"registros":recs_g})
                 grade_meta.append({"nome":nm_g,"linhas":len(ch),"indice":i})
                 log(f"Grade {i+1}/{len(chs)}: {len(ch)} → {nm_g}")
         job["arquivos_resultado"]=arqs_res; job["arquivos_meta"]=arqs_meta
